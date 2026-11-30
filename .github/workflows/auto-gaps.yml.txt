@@ -1,0 +1,11 @@
+# HOW TO USE (runner repo, visalhmg123-cell/sinsubz-runner1):
+#   1. Open .github/workflows/auto-films.yml and press "copy".
+#   2. Create .github/workflows/auto-gaps.yml with the same content, then change ONLY these 3 things:
+#        a) name:            ->  name: Auto fill gaps
+#        b) the schedule:    ->  on:
+#                                  schedule:
+#                                    - cron: "0 20 * * 2,5"      # Tuesday + Friday 20:00 UTC = 01:30 in Sri Lanka (the next morning)
+#                                  workflow_dispatch:
+#        c) the env line     ->  FILMS_ONLY: "1"   becomes   GAPS_ONLY: "1"
+#   3. Copy the new scripts/auto-translate.js into the runner repo too.
+#   Admin -> Auto -> "Fill gaps now" starts it by hand (it needs the file to be named auto-gaps.yml).
