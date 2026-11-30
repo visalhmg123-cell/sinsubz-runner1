@@ -84,7 +84,7 @@ async function translateInPage(job) {
     }
     if (!list.length) { return { skip: "no English subtitle on SubDL" }; }
 
-    let subs = null, release = "", dlFailed = 0, tried = 0, why = "", rate429 = false;
+    let subs = null, release = "", via = "", dlFailed = 0, tried = 0, why = "", rate429 = false;
     const seenUrl = new Set();
     for (const cand of list.slice(0, 20)) {          // not only the first few: go on down the results until one file is usable
         const u0 = cand.downloadUrl || cand.url || cand.download_url;
@@ -104,7 +104,7 @@ async function translateInPage(job) {
             for (let i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
             if (isZipFile(bytes)) { continue; }
             const parsed = parseSRT(decodeSubtitleBytes(bytes));
-            if (parsed.length >= (isTv ? 150 : 400)) { subs = parsed; release = String(cand.release || cand.fileName || ""); break; }
+            if (parsed.length >= (isTv ? 150 : 400)) { subs = parsed; release = String(cand.release || cand.fileName || ""); if (cand.fallback || d.fallback) { via = String(cand.languageName || cand.language || "another language"); } break; }
         } catch (e) { dlFailed++; why = String(e && e.message || e).slice(0, 80); /* try the next file */ }
     }
     // every download failed (SubDL busy / throttling us): that says nothing about the episode, try again later
@@ -116,7 +116,7 @@ async function translateInPage(job) {
         { title: job.title + (job.year ? " (" + job.year + ")" : "") });
     const srt = buildSRT(addSinSubzCredit(typeof applyWordNotes === "function" ? applyWordNotes(translated) : translated));
     const base = getSubtitleBaseName(item, job.season, job.episode);
-    return { srt, count: translated.length, filename: base + ".Sinhala.SinSubz.srt", release };
+    return { srt, count: translated.length, filename: base + ".Sinhala.SinSubz.srt", release, via };
 }
 
 // "Stop" button in the admin panel sets a flag in Redis; checked between episodes and while waiting
@@ -210,7 +210,9 @@ async function refillFilmsIfDue(n, meta) {
 
     // FILMS_ONLY=1: the separate daily FILMS run (own workflow, any time of day): only films, no quota-reset-hour rule
     const filmsOnly = process.env.FILMS_ONLY === "1";
-    const manual = (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && process.env.FROM_CRON !== "1") || process.env.FORCE === "1" || filmsOnly;
+    // GAPS_ONLY=1 (workflow auto-gaps.yml, twice a week): look for Ready series that have holes (episodes that had no English subtitle back then) and translate them
+    const gapsOnly = process.env.GAPS_ONLY === "1";
+    const manual = (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && process.env.FROM_CRON !== "1") || process.env.FORCE === "1" || filmsOnly || gapsOnly;
     // started by hand (GitHub "Run workflow" button or FORCE): tell the server so it lifts the Gemini quota reserve (same as Admin "Run now")
     if ((process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && process.env.FROM_CRON !== "1") || process.env.FORCE === "1") {
         try { const r = await api("/api/stats?autoq=manual", { method: "POST", headers: AK() }); log(r.ok ? "Started by hand: no Gemini quota limit for this run." : "Could not lift the quota limit (" + r.status + ")."); } catch (e) { /* keep the normal limit */ }
@@ -238,7 +240,7 @@ async function refillFilmsIfDue(n, meta) {
         (((aq.json && aq.json.list) || []).length ? " (" + ((aq.json.list)).map(sr => sr.title + ": " + (sr.todo || []).length + " left, " + (sr.skipped || 0) + " skipped").join("; ") + ")" : "") + ".");
     // nothing left in the list (finished, or all skipped/cleared): fill it again now instead of waiting for Sunday
     const emptyList = remaining() === 0 && wanted(queue).length === 0;
-    if (!filmsOnly) { try { if (await refillIfDue(weekly, (aq.json && aq.json.meta) || {}, emptyList)) { aq = await api("/api/stats?autoq=get", { headers: AK() }); } } catch (e) { log("refill failed: " + e.message); } }
+    if (!filmsOnly && !gapsOnly) { try { if (await refillIfDue(weekly, (aq.json && aq.json.meta) || {}, emptyList)) { aq = await api("/api/stats?autoq=get", { headers: AK() }); } } catch (e) { log("refill failed: " + e.message); } }
 
     if (filmsOnly || process.env.FILM_REFILL === "1") try { if (await refillFilmsIfDue(Number(process.env.DAILY_FILMS) || 5, (aq.json && aq.json.meta) || {})) { aq = await api("/api/stats?autoq=get", { headers: AK() }); } } catch (e) { log("film refill failed: " + e.message); }
 
@@ -256,9 +258,21 @@ async function refillFilmsIfDue(n, meta) {
     if (process.env.LIST_ONLY === "1") { log("LIST_ONLY: would work on " + [...new Set(all.map(j => j.t.title))].join(", ")); return; }
     // the daytime run does the series; the separate films run does the films
     // "Run whole list" (admin): series AND films in one run (the films stay first)
+    if (gapsOnly) {
+        all = [];
+        let gapSeries = 0;
+        for (let round = 0; round < 20 && all.length < maxRun; round++) {          // 6 series are checked per call; go on while there are series left to check
+            const gr = await api("/api/stats?autoq=gaps&series=6&_r=" + Date.now(), { headers: AK() });
+            if (!gr.ok || !gr.json) { log("  gaps lookup failed: " + gr.status + " " + String(gr.text).slice(0, 100)); break; }
+            (gr.json.items || []).forEach(it => { gapSeries++; (it.eps || []).forEach(p => all.push({ t: { imdb: it.imdb, title: it.title, year: it.year, poster: it.poster, src: "gap", type: "tv" }, season: p[0], episode: p[1], gap: true })); });
+            if (!gr.json.left) { break; }
+        }
+        log("Gaps: " + all.length + " missing episodes in " + gapSeries + " series.");
+    }
     let runAll = false, onlyOne = "";
     try { const fr = await api("/api/stats?cron=runner&act=flag", { headers: AK() }); runAll = !!(fr.json && fr.json.all); onlyOne = String((fr.json && fr.json.only) || ""); } catch (e) { /* normal run */ }
-    if (onlyOne) { all = all.filter(j => j.t.imdb === onlyOne); log("Run one title (admin): " + onlyOne + "."); }
+    if (gapsOnly) { /* only the gap jobs built above */ }
+    else if (onlyOne) { all = all.filter(j => j.t.imdb === onlyOne); log("Run one title (admin): " + onlyOne + "."); }
     else if (runAll) { log("Run whole list: series and films together."); }
     else { all = all.filter(j => filmsOnly ? j.t.type !== "tv" : j.t.type === "tv"); }
     const todo = all.filter(j => !have.has(j.t.imdb + "|" + j.season + "|" + j.episode));
@@ -301,7 +315,7 @@ async function refillFilmsIfDue(n, meta) {
         if (!manual && pacificHour() !== 23) { log("Quota reset reached: the fresh quota is for visitors, stopping."); break; }
         if (i > 0) { await new Promise(r => setTimeout(r, 6000)); }   // be gentle with SubDL
         const label = job.t.title + (job.t.type === "tv" ? " S" + String(job.season).padStart(2, "0") + "E" + String(job.episode).padStart(2, "0") : "");
-        log("Translating " + label + " ...");
+        log("Translating " + label + (job.gap ? " (gap)" : "") + " ...");
         try {
             const out = await page.evaluate(translateInPage, Object.assign({}, job.t, { season: job.season, episode: job.episode }));
             if (out.retry) { throw new Error("SUBDL_RETRY " + out.retry); }
@@ -312,6 +326,7 @@ async function refillFilmsIfDue(n, meta) {
                     log(noSubAll + " episodes of " + noSubSeries.size + " different series in a row without an English subtitle: SubDL looks unavailable, stopping WITHOUT marking them.");
                     break stop;
                 }
+                if (job.gap) { await post("/api/stats?autoq=gapmark", { imdb: id, eps: [[job.season, job.episode]] }).catch(() => null); }   // counted as one more try: not asked again for 3 days (8 tries at most)
                 if (job.queued) {
                     await post("/api/stats?autoq=mark", { imdb: id, eps: [[job.season, job.episode]] }).catch(() => null);
                     if (/no English subtitle/.test(out.skip) && (noSub[id] = (noSub[id] || 0) + 1) >= 3) {
@@ -327,7 +342,7 @@ async function refillFilmsIfDue(n, meta) {
             noSub[id] = 0; noSubAll = 0; noSubSeries.clear();
             const put = await post("/api/stats?ready=put", { imdb: id, title: job.t.title, year: job.t.year, poster: job.t.poster, type: job.t.type === "tv" ? "tv" : "movie", season: job.season, episode: job.episode, filename: out.filename, srt: out.srt, count: out.count, release: out.release });
             if (!put.ok) { throw new Error("store failed " + put.status + " " + put.text.slice(0, 120)); }
-            log("  done: " + out.count + " lines");
+            log("  done: " + out.count + " lines" + (out.via ? " (translated from " + out.via + ": no English subtitle was available)" : ""));
             done++; failsInRow = 0;
         } catch (e) {
             const msg = String(e && e.message || e);
