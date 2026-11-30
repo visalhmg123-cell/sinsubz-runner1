@@ -82,16 +82,16 @@ async function translateInPage(job) {
         if (!r.ok) { throw new Error("subtitle search: " + (d.error || r.status)); }
         list = (d.results || []).filter(s => !s.hearingImpaired).concat((d.results || []).filter(s => s.hearingImpaired));
     }
-    let viaSS = false;
+    let viaSS = false, ssNote = "";
     if (!list.length && job.gap) {       // gap filler only: SubSource as a second source (needs SUBSOURCE_API_KEY on Vercel)
         try {
             const sr = await fetch("/api/subtitles?ss=1&imdb_id=" + job.imdb + "&season=" + job.season + "&episode=" + job.episode + "&_r=" + Date.now());
             const sd = await sr.json().catch(() => ({}));
             list = sd.results || [];
-            if (list.length) { viaSS = true; }
+            if (list.length) { viaSS = true; } else { ssNote = String(sd.error || sd.note || "no match").slice(0, 160); }
         } catch (e) { /* ignore */ }
     }
-    if (!list.length) { return { skip: "no English subtitle on SubDL" + (job.gap ? " / SubSource" : "") }; }
+    if (!list.length) { return { skip: "no English subtitle on SubDL" + (job.gap ? " / SubSource (" + ssNote + ")" : "") }; }
 
     let subs = null, release = "", via = "", dlFailed = 0, tried = 0, why = "", rate429 = false;
     const seenUrl = new Set();
@@ -274,6 +274,8 @@ async function refillFilmsIfDue(n, meta) {
             const gr = await api("/api/stats?autoq=gaps&series=6&_r=" + Date.now(), { headers: AK() });
             if (!gr.ok || !gr.json) { log("  gaps lookup failed: " + gr.status + " " + String(gr.text).slice(0, 100)); break; }
             (gr.json.items || []).forEach(it => { gapSeries++; (it.eps || []).forEach(p => all.push({ t: { imdb: it.imdb, title: it.title, year: it.year, poster: it.poster, src: "gap", type: "tv" }, season: p[0], episode: p[1], gap: true })); });
+            if (round === 0) { log("  gap check: " + JSON.stringify(gr.json.dbg || {}) + ", checked " + gr.json.checked + ", left " + gr.json.left); }
+            else if (gr.json.dbg && gr.json.dbg.err) { log("  gap check error: " + gr.json.dbg.err); }
             if (!gr.json.left) { break; }
         }
         log("Gaps: " + all.length + " missing episodes in " + gapSeries + " series.");
