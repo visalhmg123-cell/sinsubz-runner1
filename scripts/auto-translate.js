@@ -82,7 +82,16 @@ async function translateInPage(job) {
         if (!r.ok) { throw new Error("subtitle search: " + (d.error || r.status)); }
         list = (d.results || []).filter(s => !s.hearingImpaired).concat((d.results || []).filter(s => s.hearingImpaired));
     }
-    if (!list.length) { return { skip: "no English subtitle on SubDL" }; }
+    let viaSS = false;
+    if (!list.length && job.gap) {       // gap filler only: SubSource as a second source (needs SUBSOURCE_API_KEY on Vercel)
+        try {
+            const sr = await fetch("/api/subtitles?ss=1&imdb_id=" + job.imdb + "&season=" + job.season + "&episode=" + job.episode + "&_r=" + Date.now());
+            const sd = await sr.json().catch(() => ({}));
+            list = sd.results || [];
+            if (list.length) { viaSS = true; }
+        } catch (e) { /* ignore */ }
+    }
+    if (!list.length) { return { skip: "no English subtitle on SubDL" + (job.gap ? " / SubSource" : "") }; }
 
     let subs = null, release = "", via = "", dlFailed = 0, tried = 0, why = "", rate429 = false;
     const seenUrl = new Set();
@@ -94,7 +103,7 @@ async function translateInPage(job) {
         try {
             const url = cand.downloadUrl || cand.url || cand.download_url;
             if (!url) { continue; }
-            const dr = await fetch("/api/subtitle-download?url=" + encodeURIComponent(url.startsWith("/") ? "https://dl.subdl.com" + url : url));
+            const dr = await fetch(viaSS ? "/api/subtitle-download?ss=" + encodeURIComponent(String(url).replace(/^subsource:/, "")) : "/api/subtitle-download?url=" + encodeURIComponent(url.startsWith("/") ? "https://dl.subdl.com" + url : url));
             tried++;
             const dd = await dr.json().catch(() => ({}));
             if (dr.status === 429) { rate429 = true; why = "429 SubDL download rate limit"; break; }   // do not hammer it with the other results
@@ -104,7 +113,7 @@ async function translateInPage(job) {
             for (let i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
             if (isZipFile(bytes)) { continue; }
             const parsed = parseSRT(decodeSubtitleBytes(bytes));
-            if (parsed.length >= (isTv ? 150 : 400)) { subs = parsed; release = String(cand.release || cand.fileName || ""); if (cand.fallback || d.fallback) { via = String(cand.languageName || cand.language || "another language"); } break; }
+            if (parsed.length >= (isTv ? 150 : 400)) { subs = parsed; release = String(cand.release || cand.fileName || ""); if (viaSS) { via = "SubSource"; } else if (cand.fallback || d.fallback) { via = String(cand.languageName || cand.language || "another language"); } break; }
         } catch (e) { dlFailed++; why = String(e && e.message || e).slice(0, 80); /* try the next file */ }
     }
     // every download failed (SubDL busy / throttling us): that says nothing about the episode, try again later
@@ -317,7 +326,7 @@ async function refillFilmsIfDue(n, meta) {
         const label = job.t.title + (job.t.type === "tv" ? " S" + String(job.season).padStart(2, "0") + "E" + String(job.episode).padStart(2, "0") : "");
         log("Translating " + label + (job.gap ? " (gap)" : "") + " ...");
         try {
-            const out = await page.evaluate(translateInPage, Object.assign({}, job.t, { season: job.season, episode: job.episode }));
+            const out = await page.evaluate(translateInPage, Object.assign({}, job.t, { season: job.season, episode: job.episode, gap: !!job.gap }));
             if (out.retry) { throw new Error("SUBDL_RETRY " + out.retry); }
             if (out.skip) {
                 log("  skipped: " + out.skip);
@@ -340,9 +349,9 @@ async function refillFilmsIfDue(n, meta) {
                 continue;
             }
             noSub[id] = 0; noSubAll = 0; noSubSeries.clear();
-            const put = await post("/api/stats?ready=put", { imdb: id, title: job.t.title, year: job.t.year, poster: job.t.poster, type: job.t.type === "tv" ? "tv" : "movie", season: job.season, episode: job.episode, filename: out.filename, srt: out.srt, count: out.count, release: out.release });
+            const put = await post("/api/stats?ready=put", { imdb: id, title: job.t.title, year: job.t.year, poster: job.t.poster, type: job.t.type === "tv" ? "tv" : "movie", season: job.season, episode: job.episode, gap: job.gap ? 1 : 0, filename: out.filename, srt: out.srt, count: out.count, release: out.release });
             if (!put.ok) { throw new Error("store failed " + put.status + " " + put.text.slice(0, 120)); }
-            log("  done: " + out.count + " lines" + (out.via ? " (translated from " + out.via + ": no English subtitle was available)" : ""));
+            log("  done: " + out.count + " lines" + (out.via === "SubSource" ? " (English subtitle from SubSource)" : out.via ? " (translated from " + out.via + ": no English subtitle was available)" : ""));
             done++; failsInRow = 0;
         } catch (e) {
             const msg = String(e && e.message || e);
