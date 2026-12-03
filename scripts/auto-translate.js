@@ -291,6 +291,7 @@ async function refillFilmsIfDue(n, meta) {
     let runAll = false, onlyOne = "";
     try { const fr = await api("/api/stats?cron=runner&act=flag", { headers: AK() }); runAll = !!(fr.json && fr.json.all); onlyOne = String((fr.json && fr.json.only) || ""); } catch (e) { /* normal run */ }
     if (gapsOnly) { /* only the gap jobs built above */ }
+    else if (onlyOne === "@films") { all = all.filter(j => j.t.type !== "tv"); log("Run films list (admin): the films of the list only."); }
     else if (onlyOne) { all = all.filter(j => j.t.imdb === onlyOne); log("Run one title (admin): " + onlyOne + "."); }
     else if (runAll) { log("Run whole list: series and films together."); }
     else { all = all.filter(j => filmsOnly ? j.t.type !== "tv" : j.t.type === "tv"); }
