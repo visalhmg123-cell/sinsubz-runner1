@@ -20,7 +20,7 @@
         to the end: demand (what visitors translated / searched) first, then newly released, then random good ones.
         The very first run fills the list at once (REFILL=1 forces a refill any day).
      3. (own run, FILMS_ONLY=1, workflow auto-films.yml, any time of day; the quota-hour run above does series only)
-        Every day up to 5 RANDOM well-rated films WITHOUT a Sinhala subtitle are added too (DAILY_FILMS=5, FILM_REFILL=1 forces it).
+        Every day up to 5 RANDOM well-rated films WITHOUT a Sinhala subtitle and WITH an English one on SubDL are added too (DAILY_FILMS=5, FILM_REFILL=1 forces it).
    Stops by itself when Gemini says the quota is used up, at the quota reset, or after 10 failures in a row (one bad episode never stops the run).  Safe to
    run again: finished episodes are skipped and the next run continues where this one stopped. */
 "use strict";
@@ -203,13 +203,22 @@ async function refillFilmsIfDue(n, meta) {
         if (found === null) { log("  skip " + c.title + ": could not check the Sinhala sites"); return false; }
         return true;
     };
+    // the film must have an English subtitle on SubDL (a listing search: it does not use up the 50 downloads a day)
+    const hasSubdl = async (c) => {
+        try {
+            const r = await api("/api/stats?autoq=avail&kind=movie&imdb=" + encodeURIComponent(c.imdb), { headers: AK() });
+            if (r.ok && r.json) { if (Number(r.json.avail) > 0) { return true; } log("  skip " + c.title + " (" + c.year + "): no subtitle on SubDL"); return false; }
+        } catch (e) { /* unknown */ }
+        log("  skip " + c.title + ": could not check SubDL");
+        return false;
+    };
     const take = async (pool, max, label) => {
         let got = 0;
         for (const c of pool) {
             if (got >= max || picked.length >= n) { break; }
             if (picked.some(x => x.imdb === c.imdb) || c._tried) { continue; }
             c._tried = true;
-            if (await noSinhala(c)) { picked.push(c); got++; log("  + " + c.title + " (" + c.year + ") [" + label + "]"); }
+            if (await noSinhala(c) && await hasSubdl(c)) { picked.push(c); got++; log("  + " + c.title + " (" + c.year + ") [" + label + "]"); }
         }
     };
     await take(all.filter(c => c.group === "new"), wantNew, "new release");
