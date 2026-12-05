@@ -1,6 +1,7 @@
 name: Auto films (daily)
 
-# Translates the day's random films (see scripts/auto-translate.js, FILMS_ONLY=1).
+# Translates the day's films (see scripts/auto-translate.js, FILMS_ONLY=1):
+# 4 new releases + 1 older random film (FILM_OLD=1), all with an English subtitle on SubDL and no Sinhala one yet.
 # 18:30 UTC = 00:00 midnight in Sri Lanka. Change the cron line to move it (cron is in UTC).
 on:
   schedule:
@@ -28,5 +29,6 @@ jobs:
         env:
           ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
           FILMS_ONLY: "1"
+          FILM_OLD: "1"
           MAX_MINUTES: "90"
         run: node scripts/auto-translate.js
