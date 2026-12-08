@@ -355,7 +355,16 @@ async function refillFilmsIfDue(n, meta) {
                     // many different series in a row without a subtitle can mean SubDL is failing: only a warning, the run goes on with the next series (it never stops for this)
                     if (noSubAll === 24 && noSubSeries.size >= 8) { log("  note: " + noSubAll + " episodes of " + noSubSeries.size + " series in a row had no English subtitle (SubDL may be having trouble), going on anyway."); }
                 }
-                if (job.gap) { await post("/api/stats?autoq=gapmark", { imdb: id, eps: [[job.season, job.episode]] }).catch(() => null); }   // counted as one more try: not asked again for 3 days (8 tries at most)
+                if (job.gap) {
+                    await post("/api/stats?autoq=gapmark", { imdb: id, eps: [[job.season, job.episode]] }).catch(() => null);   // counted as one more try: not asked again for 3 days (8 tries at most)
+                    // gap series with no English subtitle: after 3 in a row the rest of its holes get the same try mark at once and the series is left for this run (saves ~7 s per episode)
+                    if (/no English subtitle/.test(out.skip) && (noSub[id] = (noSub[id] || 0) + 1) >= (Number(process.env.NOSUB_LIMIT) || 3)) {
+                        const rest = todo.slice(i + 1).filter(j => j.gap && j.t.imdb === id).map(j => [j.season, j.episode]);
+                        if (rest.length) { await post("/api/stats?autoq=gapmark", { imdb: id, eps: rest }).catch(() => null); }
+                        closed.add(id);
+                        log("  " + (Number(process.env.NOSUB_LIMIT) || 3) + " gap episodes in a row without an English subtitle: leaving " + job.t.title + " for now (" + rest.length + " more marked), next series.");
+                    }
+                }
                 if (job.queued) {
                     await post("/api/stats?autoq=mark", { imdb: id, eps: [[job.season, job.episode]] }).catch(() => null);
                     if (/no English subtitle/.test(out.skip) && (noSub[id] = (noSub[id] || 0) + 1) >= (Number(process.env.NOSUB_LIMIT) || 3)) {
