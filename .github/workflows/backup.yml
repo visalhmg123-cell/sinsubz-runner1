@@ -1,7 +1,9 @@
 name: Weekly database backup
 
-# Every Sunday 20:00 UTC (= Monday 01:30 in Sri Lanka). Saves backups/sinsubz-DATE.json in this PRIVATE repo
-# (newest 8 kept). Needs the secret ADMIN_KEY. Run by hand: Actions -> Weekly database backup -> Run workflow.
+# Every Sunday 20:00 UTC (= Monday 01:30 in Sri Lanka). The backup is ENCRYPTED and attached to a GitHub release
+# (backup-DATE, newest 4 kept), not committed: it is over 100 MB and this repo is public.
+# Needs the secrets ADMIN_KEY and BACKUP_PASSPHRASE (a long random phrase; keep a copy in a password manager,
+# without it the backups cannot be opened). Run by hand: Actions -> Weekly database backup -> Run workflow.
 on:
   schedule:
     - cron: "0 20 * * 0"
@@ -13,30 +15,31 @@ permissions:
 jobs:
   backup:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Back up Redis
+      - name: Back up Redis (encrypted)
         env:
           ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          BACKUP_DIR: backup-out
         run: node scripts/backup.js
       - name: Save a copy of the website code
         env:
           CODE_TOKEN: ${{ secrets.CODE_TOKEN }}
         run: |
-          mkdir -p backups
           curl -fsSL ${CODE_TOKEN:+-H "Authorization: Bearer $CODE_TOKEN"} \
-            -o "backups/code-$(date -u +%F).tar.gz" \
+            -o "backup-out/code-$(date -u +%F).tar.gz" \
             https://api.github.com/repos/Imvisal/Subtittle-translator/tarball/main
-          ls backups/code-*.tar.gz | sort | head -n -4 | xargs -r rm -f
-      - name: Commit the backup
+      - name: Upload as a release and keep the newest 4
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "sinsubz-backup"
-          git config user.email "backup@users.noreply.github.com"
-          git add backups
-          git commit -m "Weekly backup" || echo "nothing to commit"
-          git pull --rebase origin main || true
-          git push origin HEAD:main
+          tag="backup-$(date -u +%F)"
+          gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$tag" backup-out/* --title "$tag" --notes "Encrypted weekly backup" --latest=false
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^backup-' | sort -r | tail -n +5 \
+            | xargs -r -I{} gh release delete {} --cleanup-tag --yes
