@@ -2,7 +2,7 @@ name: Train own translator (Kaggle)
 
 # Lives in the RUNNER repo (visalhmg123-cell/sinsubz-runner1), file .github/workflows/train-own-model.yml
 # Every Sunday, and whenever you press "Run workflow" on the Actions page.
-# Needs these repository secrets: ADMIN_KEY, KAGGLE_USERNAME, KAGGLE_KEY (and CODE_TOKEN, the same one the backup uses, if the website repo is private).
+# Needs these repository secrets: ADMIN_KEY, KAGGLE_USERNAME, and KAGGLE_API_TOKEN (or the older KAGGLE_KEY) (and CODE_TOKEN, the same one the backup uses, if the website repo is private).
 # The training scripts are fetched from the website repo (training/ folder), so nothing else has to be copied.
 on:
   workflow_dispatch:
@@ -20,11 +20,23 @@ jobs:
     env:
       KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
       KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      KAGGLE_TOKEN_SECRET: ${{ secrets.KAGGLE_API_TOKEN }}
       ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
     steps:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - run: pip install -q kaggle six
+
+      - name: Kaggle login check
+        run: |
+          # Kaggle now hands out ONE token ("Create New Token" in Settings -> API): save it as the secret KAGGLE_API_TOKEN.
+          # The older way (KAGGLE_USERNAME + KAGGLE_KEY from kaggle.json) works too. KAGGLE_USERNAME is needed in both cases.
+          [ -n "$KAGGLE_TOKEN_SECRET" ] && echo "KAGGLE_API_TOKEN=$KAGGLE_TOKEN_SECRET" >> "$GITHUB_ENV"
+          for v in KAGGLE_USERNAME KAGGLE_KEY KAGGLE_TOKEN_SECRET; do
+            if [ -n "${!v}" ]; then echo "$v: set"; else echo "$v: MISSING"; fi
+          done
+          if [ -z "$KAGGLE_USERNAME" ]; then echo "Add the secret KAGGLE_USERNAME (your Kaggle username)"; exit 1; fi
+          if [ -z "$KAGGLE_KEY" ] && [ -z "$KAGGLE_TOKEN_SECRET" ]; then echo "Add the secret KAGGLE_API_TOKEN (or KAGGLE_KEY)"; exit 1; fi
 
       - name: Get the training scripts from the website repo
         env:
