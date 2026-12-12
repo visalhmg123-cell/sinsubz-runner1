@@ -6,6 +6,10 @@ name: Train own translator (Kaggle)
 # The training scripts are fetched from the website repo (training/ folder), so nothing else has to be copied.
 on:
   workflow_dispatch:
+    inputs:
+      min_pairs:
+        description: "Smallest number of pairs to train with (20000 normally; use e.g. 5000 for a quick test of the whole chain)"
+        default: "20000"
   schedule:
     - cron: "30 2 * * 0"
 
@@ -31,6 +35,8 @@ jobs:
           ls src/training
 
       - name: Download the pairs from the site
+        env:
+          MIN_PAIRS: ${{ github.event.inputs.min_pairs || '20000' }}
         run: |
           mkdir -p ds
           python src/training/fetch_pairs.py ds/sinsubz-pairs.jsonl
