@@ -1,0 +1,68 @@
+name: Train own translator (Kaggle)
+
+# Lives in the RUNNER repo (visalhmg123-cell/sinsubz-runner1), file .github/workflows/train-own-model.yml
+# Every Sunday, and whenever you press "Run workflow" on the Actions page.
+# Needs these repository secrets: ADMIN_KEY, KAGGLE_USERNAME, KAGGLE_KEY (and CODE_TOKEN, the same one the backup uses, if the website repo is private).
+# The training scripts are fetched from the website repo (training/ folder), so nothing else has to be copied.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 2 * * 0"
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 600
+    env:
+      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -q kaggle
+
+      - name: Get the training scripts from the website repo
+        env:
+          CODE_TOKEN: ${{ secrets.CODE_TOKEN }}
+        run: |
+          curl -fsSL ${CODE_TOKEN:+-H "Authorization: Bearer $CODE_TOKEN"} -o site.tar.gz https://api.github.com/repos/Imvisal/Subtittle-translator/tarball/main
+          mkdir -p src && tar -xzf site.tar.gz -C src --strip-components=1 --wildcards '*/training/*'
+          ls src/training
+
+      - name: Download the pairs from the site
+        run: |
+          mkdir -p ds
+          python src/training/fetch_pairs.py ds/sinsubz-pairs.jsonl
+          cp src/training/train_nllb.py ds/
+          cat > ds/dataset-metadata.json <<JSON
+          {"title": "sinsubz-pairs", "id": "$KAGGLE_USERNAME/sinsubz-pairs", "licenses": [{"name": "CC0-1.0"}], "isPrivate": true}
+          JSON
+
+      - name: Upload / update the Kaggle dataset
+        run: |
+          if kaggle datasets status "$KAGGLE_USERNAME/sinsubz-pairs" >/dev/null 2>&1; then
+            kaggle datasets version -p ds -m "weekly $(date +%F)" --dir-mode zip
+          else
+            kaggle datasets create -p ds --dir-mode zip
+          fi
+          sleep 60
+
+      - name: Start training on a Kaggle GPU
+        run: |
+          mkdir -p kn && cp src/training/kaggle_entry.py kn/
+          cat > kn/kernel-metadata.json <<JSON
+          {"id": "$KAGGLE_USERNAME/sinsubz-train", "title": "sinsubz-train", "code_file": "kaggle_entry.py", "language": "python", "kernel_type": "script",
+           "is_private": true, "enable_gpu": true, "enable_internet": true, "dataset_sources": ["$KAGGLE_USERNAME/sinsubz-pairs"]}
+          JSON
+          kaggle kernels push -p kn
+
+      - name: Wait and print the quality
+        run: |
+          for i in $(seq 1 110); do
+            s=$(kaggle kernels status "$KAGGLE_USERNAME/sinsubz-train" 2>&1 || true); echo "$s"
+            case "$s" in *COMPLETE*|*ERROR*|*CANCEL*) break;; esac
+            sleep 300
+          done
+          mkdir -p out && kaggle kernels output "$KAGGLE_USERNAME/sinsubz-train" -p out || true
+          echo "=== QUALITY ==="; cat out/sinsubz-nllb/quality.json 2>/dev/null || tail -n 40 out/*.log 2>/dev/null || true
