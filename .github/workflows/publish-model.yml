@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - run: pip install -q kaggle six huggingface_hub ctranslate2 sentencepiece "transformers[torch]==4.46.3" --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -q kaggle six huggingface_hub "ctranslate2==4.5.0" sentencepiece "transformers[torch]==4.46.3" --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: Download the trained model from Kaggle
         run: |
@@ -33,8 +33,15 @@ jobs:
 
       - name: Convert to CTranslate2 (int8)
         run: |
-          ct2-transformers-converter --model out/sinsubz-nllb/final --output_dir ct2 --quantization int8 --force \
-            --copy_files tokenizer.json tokenizer_config.json special_tokens_map.json sentencepiece.bpe.model
+          ct2-transformers-converter --model out/sinsubz-nllb/final --output_dir ct2 --quantization int8 --force
+          # the tokenizer is the base model's (training did not change it); Kaggle's newer library saves it in a format the older one here cannot read
+          python - <<'PY'
+          from huggingface_hub import snapshot_download
+          import shutil, glob, os
+          d = snapshot_download("facebook/nllb-200-distilled-600M", allow_patterns=["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "sentencepiece.bpe.model"])
+          for f in glob.glob(d + "/*"):
+              shutil.copy(os.path.realpath(f), "ct2/" + os.path.basename(f))
+          PY
           ls -la ct2
           du -sh ct2
 
