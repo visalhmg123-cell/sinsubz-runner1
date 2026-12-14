@@ -1,0 +1,89 @@
+name: Own model test session
+
+# Lives in the RUNNER repo: .github/workflows/own-session.yml.   Run it by hand, then use Admin -> Own translator -> "Try our own model".
+# It starts our own model on this GitHub machine, opens a temporary tunnel and tells the site where it is. It stays up for the minutes you choose, then stops.
+# Secrets used: ADMIN_KEY, HF_TOKEN (read is enough).
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Hugging Face model repo"
+        default: "visalhmg/sinsubz-nllb-ct2"
+        required: true
+      ctx:
+        description: "Was the model trained WITH the line before it (1) or without (0)? The 58.9 model = 0, the 55.9 / 56.3 models = 1"
+        default: "1"
+        type: choice
+        options: ["0", "1"]
+      minutes:
+        description: "How long to keep the model running"
+        default: "40"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      MODEL_REPO: ${{ github.event.inputs.repo }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+
+      - name: Get the model server from the website repo
+        run: |
+          curl -fsSL ${CODE_TOKEN:+-H "Authorization: Bearer $CODE_TOKEN"} -o site.tar.gz https://api.github.com/repos/Imvisal/Subtittle-translator/tarball/main
+          mkdir -p src && tar -xzf site.tar.gz -C src --strip-components=1 --wildcards '*/hf-space/*'
+          ls src/hf-space
+        env:
+          CODE_TOKEN: ${{ secrets.CODE_TOKEN }}
+
+      - name: Install the model server
+        run: |
+          pip install -q -r src/hf-space/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+          pip install -q patchelf
+          find "$(python -c 'import site; print(site.getsitepackages()[0])')" -name 'libctranslate2*.so*' -exec patchelf --clear-execstack {} \;
+
+      - name: Start the model (and wait until it answers)
+        run: |
+          KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(24))')
+          echo "::add-mask::$KEY"
+          echo "RUN_OWN_KEY=$KEY" >> "$GITHUB_ENV"
+          cd src/hf-space
+          API_KEY="$KEY" CTX="${{ github.event.inputs.ctx }}" THREADS=4 nohup python -m uvicorn app:app --host 127.0.0.1 --port 7860 > ../../model.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -fs http://127.0.0.1:7860/health >/dev/null; then echo "model is up after $((i*5))s"; break; fi
+            sleep 5
+          done
+          curl -fs http://127.0.0.1:7860/health || { tail -50 ../../model.log; exit 1; }
+          curl -s -X POST http://127.0.0.1:7860/translate -H "x-api-key: $KEY" -H "Content-Type: application/json" -d '{"lines":[{"prev":"","text":"I do not know what to do."}]}'
+
+      - name: Open a tunnel to it
+        run: |
+          curl -fsSL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          nohup ./cloudflared tunnel --no-autoupdate --url http://127.0.0.1:7860 > tunnel.log 2>&1 &
+          for i in $(seq 1 30); do
+            URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          [ -n "$URL" ] || { cat tunnel.log; exit 1; }
+          echo "RUN_OWN_URL=$URL" >> "$GITHUB_ENV"
+          echo "tunnel: $URL"
+          sleep 5
+          curl -fs "$URL/health"
+
+      - name: Tell the site where the model is, and keep it up
+        env:
+          MINUTES: ${{ github.event.inputs.minutes }}
+        run: |
+          curl -fsS -X POST "https://sinsubs.site/api/stats?ready=ownreg" -H "x-admin-key: $ADMIN_KEY" -H "Content-Type: application/json" \
+            -d "{\"url\":\"$RUN_OWN_URL\",\"key\":\"$RUN_OWN_KEY\"}"
+          echo "registered; model stays up for $MINUTES minutes"
+          sleep $((MINUTES * 60))
+
+      - name: Model log (if something failed)
+        if: failure()
+        run: tail -80 model.log
