@@ -30,6 +30,7 @@ const path = require("path");
 
 const SITE = (process.env.SITE_URL || "https://sinsubs.site").replace(/\/$/, "");
 const KEY = process.env.ADMIN_KEY || "";
+const OWN_URL = process.env.RUN_OWN_URL || "", OWN_KEY = process.env.RUN_OWN_KEY || "";   // set by auto-own.yml: translate with our own model running on this machine
 const MAX_MS = (Number(process.env.MAX_MINUTES) || 60) * 60 * 1000;
 let started = Date.now();
 
@@ -317,7 +318,7 @@ async function refillFilmsIfDue(n, meta) {
     await ctx.addInitScript(() => {
         try { Object.defineProperty(window, "__sinsubzIdToken", { value: async () => "runner", configurable: false, writable: false }); } catch (e) { /* ignore */ }
     });
-    await ctx.route(/\/api\/(translate|subtitle-download|subtitles|sinhala-search)/, route => route.continue({ headers: Object.assign({}, route.request().headers(), { "x-admin-key": KEY }) }));
+    await ctx.route(/\/api\/(translate|subtitle-download|subtitles|sinhala-search)/, route => route.continue({ headers: Object.assign({}, route.request().headers(), { "x-admin-key": KEY }, OWN_URL && OWN_KEY ? { "x-force-mt": "1", "x-own-mt-url": OWN_URL, "x-own-mt-key": OWN_KEY } : {}) }));
     const page = await ctx.newPage();
     await page.goto(SITE + "/", { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => typeof translateWithLibrary === "function" && typeof buildSRT === "function", null, { timeout: 60000 });
