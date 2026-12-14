@@ -24,6 +24,12 @@ jobs:
         with: { python-version: "3.11" }
       - run: pip install -q kaggle six huggingface_hub "ctranslate2==4.5.0" sentencepiece "transformers[torch]==4.46.3" --extra-index-url https://download.pytorch.org/whl/cpu
 
+      - name: Fix the ctranslate2 library (the "cannot enable executable stack" error on newer runners)
+        run: |
+          pip install -q patchelf
+          find "$(python -c 'import site; print(site.getsitepackages()[0])')" -name 'libctranslate2*.so*' -exec patchelf --clear-execstack {} \;
+          python -c "import ctranslate2; print('ctranslate2', ctranslate2.__version__)"
+
       - name: Download the trained model from Kaggle
         run: |
           mkdir -p out
