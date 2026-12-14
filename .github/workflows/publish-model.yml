@@ -1,0 +1,51 @@
+name: Publish own model (Kaggle -> Hugging Face)
+
+# Lives in the RUNNER repo: .github/workflows/publish-model.yml.   Run it by hand ("Run workflow") after a training run finished on Kaggle.
+# It downloads the trained model from the Kaggle notebook (sinsubz-train), turns it into a small fast CPU model (CTranslate2 int8, ~600 MB)
+# and uploads it to YOUR private Hugging Face model repo, from where the Hugging Face Space loads it.
+# Secrets needed: KAGGLE_USERNAME, KAGGLE_API_TOKEN (already there for training), HF_TOKEN (a WRITE token), and the input "repo" below.
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Hugging Face model repo to create / update, e.g. yourname/sinsubz-nllb-ct2"
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -q kaggle six huggingface_hub ctranslate2 sentencepiece "transformers[torch]==4.46.3" --extra-index-url https://download.pytorch.org/whl/cpu
+
+      - name: Download the trained model from Kaggle
+        run: |
+          mkdir -p out
+          kaggle kernels output "$KAGGLE_USERNAME/sinsubz-train" -p out
+          ls -la out out/sinsubz-nllb out/sinsubz-nllb/final
+          cat out/sinsubz-nllb/quality.json || true
+
+      - name: Convert to CTranslate2 (int8)
+        run: |
+          ct2-transformers-converter --model out/sinsubz-nllb/final --output_dir ct2 --quantization int8 --force \
+            --copy_files tokenizer.json tokenizer_config.json special_tokens_map.json sentencepiece.bpe.model
+          ls -la ct2
+          du -sh ct2
+
+      - name: Upload to Hugging Face (private repo)
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = "${{ github.event.inputs.repo }}"
+          api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
+          api.upload_folder(folder_path="ct2", repo_id=repo, repo_type="model", commit_message="trained model (int8)")
+          print("uploaded to", repo)
+          PY
