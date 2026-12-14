@@ -93,7 +93,7 @@ async function translateInPage(job) {
     }
     if (!list.length) { return { skip: "no English subtitle on SubDL" + (job.gap ? " / SubSource (" + ssNote + ")" : "") }; }
 
-    let subs = null, release = "", via = "", dlFailed = 0, tried = 0, why = "", rate429 = false;
+    let subs = null, release = "", via = "", dlFailed = 0, badFile = 0, tried = 0, why = "", rate429 = false;
     const seenUrl = new Set(), limitedHosts = new Set();
     const hostOf = u => { try { return u.charAt(0) === "/" ? "dl.subdl.com" : new URL(u).hostname; } catch (e) { return ""; } };
     for (const cand of list.slice(0, 30)) {          // not only the first few: go on down the results until one file is usable
@@ -115,6 +115,7 @@ async function translateInPage(job) {
                 if (!list.some(c => { const u = c.downloadUrl || c.url || c.download_url || ""; return u && !limitedHosts.has(hostOf(u)) && !seenUrl.has(u); })) { break; }
                 continue;
             }
+            if (dr.status === 422) { badFile++; why = "422 " + String(dd.error || "not a valid subtitle").slice(0, 80); continue; }     // the file itself is bad: waiting and asking again gives the same file
             if (!dr.ok || !dd.data) { dlFailed++; why = dr.status + " " + String(dd.error || "no data").replace(/api_key=[^&\s]+/g, "api_key=***").slice(0, 80); continue; }
             const bin = atob(dd.data);
             const bytes = new Uint8Array(bin.length);
@@ -126,7 +127,8 @@ async function translateInPage(job) {
     }
     // every download failed (SubDL busy / throttling us): that says nothing about the episode, try again later
     if (!subs && rate429) { return { retry: "subtitle download failed: " + why }; }
-    if (!subs && tried && dlFailed >= tried) { return { retry: "subtitle download failed: " + why }; }
+    if (!subs && tried && dlFailed > 0 && dlFailed + badFile >= tried) { return { retry: "subtitle download failed: " + why }; }     // only real download trouble is worth a retry (not files that are simply not subtitles)
+    if (!subs && badFile && badFile >= tried) { return { skip: "the English files on SubDL are not valid subtitles (" + why + ")" }; }
     if (!subs) { return { skip: "no usable English file (too short / bad)" }; }
 
     const translated = await translateWithLibrary(subs, item, job.season || null, job.episode || null,
