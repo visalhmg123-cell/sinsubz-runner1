@@ -72,8 +72,12 @@ jobs:
           [ -n "$URL" ] || { cat tunnel.log; exit 1; }
           echo "RUN_OWN_URL=$URL" >> "$GITHUB_ENV"
           echo "tunnel: $URL"
-          sleep 5
-          curl -fs "$URL/health"
+          # a brand-new tunnel name needs a little while before its address can be found: try for up to ~2 minutes
+          for i in $(seq 1 40); do
+            if curl -fs --max-time 10 "$URL/health" >/dev/null; then echo "tunnel answers after ~$((i*3))s"; break; fi
+            [ "$i" = 40 ] && { echo "tunnel never answered"; cat tunnel.log | tail -30; exit 1; }
+            sleep 3
+          done
 
       - name: Tell the site where the model is, and keep it up
         env:
