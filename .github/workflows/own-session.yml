@@ -1,11 +1,8 @@
-name: Auto translate with OWN model
+name: Own model test session
 
-# Lives in the RUNNER repo: .github/workflows/auto-own.yml.   Run it by hand ("Run workflow").
-# It starts our own fine-tuned model on this GitHub machine (CPU, free), opens a temporary tunnel to it and runs the normal auto-translate script,
-# which sends every translation to that model instead of Gemini (the website accepts that only with the admin key).
-# Before the first run: the model must be in Hugging Face (workflow "Publish own model"), and the secret HF_TOKEN (a READ token is enough) must exist.
-# Also copy the NEW scripts/auto-translate.js into the runner repo (it passes the model address to the website).
-# Secrets used: ADMIN_KEY, HF_TOKEN.   Input "repo" = the Hugging Face model repo, e.g. visalhmg/sinsubz-nllb-ct2
+# Lives in the RUNNER repo: .github/workflows/own-session.yml.   Run it by hand, then use Admin -> Own translator -> "Try our own model".
+# It starts our own model on this GitHub machine, opens a temporary tunnel and tells the site where it is. It stays up for the minutes you choose, then stops.
+# Secrets used: ADMIN_KEY, HF_TOKEN (read is enough).
 on:
   workflow_dispatch:
     inputs:
@@ -13,36 +10,26 @@ on:
         description: "Hugging Face model repo"
         default: "visalhmg/sinsubz-nllb-ct2"
         required: true
-      kind:
-        description: "What to translate: films, gaps (series with holes) or series"
-        default: "films"
-        type: choice
-        options: [films, gaps, series]
       ctx:
         description: "Was the model trained WITH the line before it (1) or without (0)? The 58.9 model = 0, the 55.9 / 56.3 models = 1"
-        default: "0"
+        default: "1"
         type: choice
         options: ["0", "1"]
-      max_per_run:
-        description: "At most this many episodes / films"
-        default: "10"
+      minutes:
+        description: "How long to keep the model running"
+        default: "40"
 
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 90
     env:
       ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       MODEL_REPO: ${{ github.event.inputs.repo }}
-      MAX_PER_RUN: ${{ github.event.inputs.max_per_run }}
-      MAX_MINUTES: "270"
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
 
       - name: Get the model server from the website repo
         run: |
@@ -102,16 +89,14 @@ jobs:
             sleep 3
           done
 
-      - name: Install the runner
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
-
-      - name: Translate
+      - name: Tell the site where the model is, and keep it up
         env:
-          FILMS_ONLY: ${{ github.event.inputs.kind == 'films' && '1' || '' }}
-          GAPS_ONLY: ${{ github.event.inputs.kind == 'gaps' && '1' || '' }}
-        run: node scripts/auto-translate.js
+          MINUTES: ${{ github.event.inputs.minutes }}
+        run: |
+          curl -fsS -X POST "https://sinsubs.site/api/stats?ready=ownreg" -H "x-admin-key: $ADMIN_KEY" -H "Content-Type: application/json" \
+            -d "{\"url\":\"$RUN_OWN_URL\",\"key\":\"$RUN_OWN_KEY\"}"
+          echo "registered; model stays up for $MINUTES minutes"
+          sleep $((MINUTES * 60))
 
       - name: Model log (if something failed)
         if: failure()
